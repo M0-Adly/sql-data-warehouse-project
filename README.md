@@ -1,90 +1,94 @@
-# Data Warehouse and Analytics Project
+# Sales Data Warehouse | SQL Server
 
-Welcome to the **Data Warehouse and Analytics Project** repository! 🚀  
-This project demonstrates a comprehensive data warehousing and analytics solution, from building a data warehouse to generating actionable insights. Designed as a portfolio project, it highlights industry best practices in data engineering and analytics.
+I use this warehouse to bring CRM sales records and ERP reference data into one SQL Server database. The challenge is matching records across the two systems. A CRM product key, for example, contains both a category code and the product number used on sales orders. I split those values in Silver so each can join to the right source.
 
----
-## 🏗️ Data Architecture
+[Setup](#run-the-warehouse) · [Data model](#gold-data-model) · [Quality checks](#quality-checks) · [Data catalog](docs/data_catalog.md)
 
-The data architecture for this project follows Medallion Architecture **Bronze**, **Silver**, and **Gold** layers:
-![Data Architecture](docs/data_architecture.png)
+## Architecture
 
-1. **Bronze Layer**: Stores raw data as-is from the source systems. Data is ingested from CSV Files into SQL Server Database.
-2. **Silver Layer**: This layer includes data cleansing, standardization, and normalization processes to prepare data for analysis.
-3. **Gold Layer**: Houses business-ready data modeled into a star schema required for reporting and analytics.
+I keep ingestion, cleanup and modeling in separate schemas so I can trace a sales line back to its source when a quality check fails.
 
----
-## 📖 Project Overview
-
-This project involves:
-
-1. **Data Architecture**: Designing a Modern Data Warehouse Using Medallion Architecture **Bronze**, **Silver**, and **Gold** layers.
-2. **ETL Pipelines**: Extracting, transforming, and loading data from source systems into the warehouse.
-3. **Data Modeling**: Developing fact and dimension tables optimized for analytical queries.
-4. **Analytics & Reporting**: Creating SQL-based reports and dashboards for actionable insights.
-
-🎯 This repository is an excellent resource for professionals and students looking to showcase expertise in:
-- SQL Development
-- Data Architect
-- Data Engineering  
-- ETL Pipeline Developer  
-- Data Modeling  
-- Data Analytics  
-
----
-
-## 🚀 Project Requirements
-
-### Building the Data Warehouse (Data Engineering)
-
-#### Objective
-Develop a modern data warehouse using SQL Server to consolidate sales data, enabling analytical reporting and informed decision-making.
-
-#### Specifications
-- **Data Sources**: Import data from two source systems (ERP and CRM) provided as CSV files.
-- **Data Quality**: Cleanse and resolve data quality issues prior to analysis.
-- **Integration**: Combine both sources into a single, user-friendly data model designed for analytical queries.
-- **Scope**: Focus on the latest dataset only; historization of data is not required.
-- **Documentation**: Provide clear documentation of the data model to support both business stakeholders and analytics teams.
-
----
-
-### BI: Analytics & Reporting (Data Analysis)
-
-#### Objective
-Develop SQL-based analytics to deliver detailed insights into:
-- **Customer Behavior**
-- **Product Performance**
-- **Sales Trends**
-
-These insights empower stakeholders with key business metrics, enabling strategic decision-making.  
-
-For more details, refer to [docs/requirements.md](docs/requirements.md).
-
-## 📂 Repository Structure
-```
-data-warehouse-project/
-│
-├── datasets/                           # Raw datasets used for the project (ERP and CRM data)
-│
-├── docs/                               # Project documentation and architecture details
-│   ├── etl.drawio                      # Draw.io file shows all different techniquies and methods of ETL
-│   ├── data_architecture.drawio        # Draw.io file shows the project's architecture
-│   ├── data_catalog.md                 # Catalog of datasets, including field descriptions and metadata
-│   ├── data_flow.drawio                # Draw.io file for the data flow diagram
-│   ├── data_models.drawio              # Draw.io file for data models (star schema)
-│   ├── naming-conventions.md           # Consistent naming guidelines for tables, columns, and files
-│
-├── scripts/                            # SQL scripts for ETL and transformations
-│   ├── bronze/                         # Scripts for extracting and loading raw data
-│   ├── silver/                         # Scripts for cleaning and transforming data
-│   ├── gold/                           # Scripts for creating analytical models
-│
-├── tests/                              # Test scripts and quality files
-│
-├── README.md                           # Project overview and instructions
-├── LICENSE                             # License information for the repository
-├── .gitignore                          # Files and directories to be ignored by Git
-└── requirements.txt                    # Dependencies and requirements for the project
+```mermaid
+flowchart LR
+    CRM["CRM · customers, products, sales"] --> B["Bronze · 6 raw tables"]
+    ERP["ERP · locations, demographics, categories"] --> B
+    B --> S["Silver · 6 cleaned tables"]
+    S --> C["gold.dim_customers"]
+    S --> P["gold.dim_products"]
+    S --> F["gold.fact_sales"]
+    C -->|customer_key| F
+    P -->|product_key| F
 ```
 
+| Layer | How it works |
+| --- | --- |
+| [Bronze](scripts/bronze) | Loads the six source CSVs with SQL Server `BULK INSERT`. Each file maps to one table. |
+| [Silver](scripts/silver) | Keeps the latest customer record per non-null ID, standardizes codes, converts dates and recalculates inconsistent sales amounts from quantity and price. |
+| [Gold](scripts/gold) | Combines the cleaned records into three views that form a star schema. |
+
+The pipeline uses full refreshes. Each load replaces the previous Bronze and Silver contents. Gold reflects the latest load and does not preserve snapshots of earlier runs.
+
+## Gold data model
+
+| View | Grain | Key fields and purpose |
+| --- | --- | --- |
+| `gold.dim_customers` | One row per customer | Combines CRM customer details with ERP country and birthdate. CRM gender takes precedence when available. |
+| `gold.dim_products` | One row per current product | Keeps products with no end date and adds ERP category, subcategory and maintenance information. |
+| `gold.fact_sales` | One row per sales order line | Links customer and product keys to order, shipping and due dates, quantity, price and sales amount. |
+
+An order can contain several products, so `order_number` can repeat. I use `COUNT(DISTINCT order_number)` to count orders and `COUNT(*)` to count lines. The dimension views generate keys with `ROW_NUMBER()`, so those keys can change after a refresh.
+
+## Run the warehouse
+
+Use SQL Server and a client that supports `GO` batch separators, such as SQL Server Management Studio. The setup account needs permission to create the database, schemas and objects and to perform bulk imports.
+
+> [!WARNING]
+> [init_database.sql](scripts/init_database.sql) disconnects active users and drops any existing `DataWarehouse` database before recreating it. Use a disposable development instance.
+
+1. Make the [CRM](datasets/source_crm) and [ERP](datasets/source_erp) folders readable by the SQL Server service account. In a local copy of [proc_load_bronze.sql](scripts/bronze/proc_load_bronze.sql), replace the six Windows paths with paths on the database server. Match filename case on Linux.
+2. Run [init_database.sql](scripts/init_database.sql). Select `DataWarehouse` for all remaining scripts.
+3. Run [ddl_bronze.sql](scripts/bronze/ddl_bronze.sql), then the local copy of `proc_load_bronze.sql`.
+4. Run [ddl_silver.sql](scripts/silver/ddl_silver.sql), then [proc_load_silver.sql](scripts/silver/proc_load_silver.sql).
+5. Execute the load commands below. Check the messages from each procedure for errors before continuing.
+6. Run [ddl_gold.sql](scripts/gold/ddl_gold.sql) to create the dimension and fact views.
+
+```sql
+USE DataWarehouse;
+GO
+EXEC bronze.load_bronze;
+GO
+EXEC silver.load_silver;
+GO
+```
+
+For subsequent refreshes with the same file paths and schema, rerun the two procedures in order. The Gold views read directly from Silver.
+
+## Quality checks
+
+I check the cleaned tables first, then verify the joins in the final model.
+
+- [Silver checks](tests/quality_checks_silver.sql) cover duplicate IDs, whitespace, invalid dates and inconsistent sales calculations. Review the distinct-value queries separately from checks expecting zero rows.
+- [Gold checks](tests/quality_checks_gold.sql) look for duplicate dimension keys and sales lines without a matching customer or product. All three queries should return zero rows.
+
+The bundled CRM sales file contains **60,398 order lines**. This reconciliation query helps locate missing rows or joins that multiply records. With the supplied files, all three counts should match.
+
+```sql
+SELECT 'Bronze' AS layer, COUNT(*) AS sales_lines FROM bronze.crm_sales_details
+UNION ALL
+SELECT 'Silver', COUNT(*) FROM silver.crm_sales_details
+UNION ALL
+SELECT 'Gold', COUNT(*) FROM gold.fact_sales;
+```
+
+## Repository guide
+
+| Directory | Contents |
+| --- | --- |
+| [datasets/](datasets) | Source CSV files grouped by CRM and ERP |
+| [scripts/](scripts) | Database initialization, table definitions, load procedures and views |
+| [tests/](tests) | SQL quality checks for Silver and Gold |
+| [docs/](docs) | Architecture, data flow, integration diagrams, [field definitions](docs/data_catalog.md) and [naming conventions](docs/naming_conventions.md) |
+
+## License
+
+[MIT License](LICENSE)
