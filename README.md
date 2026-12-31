@@ -8,17 +8,7 @@ I use this warehouse to bring CRM sales records and ERP reference data into one 
 
 I keep ingestion, cleanup and modeling in separate schemas so I can trace a sales line back to its source when a quality check fails.
 
-```mermaid
-flowchart LR
-    CRM["CRM · customers, products, sales"] --> B["Bronze · 6 raw tables"]
-    ERP["ERP · locations, demographics, categories"] --> B
-    B --> S["Silver · 6 cleaned tables"]
-    S --> C["gold.dim_customers"]
-    S --> P["gold.dim_products"]
-    S --> F["gold.fact_sales"]
-    C -->|customer_key| F
-    P -->|product_key| F
-```
+![Data Architecture](docs/data_architecture.png)
 
 | Layer | How it works |
 | --- | --- |
